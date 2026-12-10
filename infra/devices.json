@@ -1,0 +1,58 @@
+{
+ "AgroTrack-Devices": [
+  {
+   "PutRequest": {
+    "Item": {
+     "device_id": {
+      "S": "AGT-ESP32-001"
+     },
+     "shipment_id": {
+      "S": "ENV-2026-001"
+     },
+     "owner": {
+      "S": "Victor Daniel Sainz Preciado"
+     },
+     "model": {
+      "S": "ESP32-WROOM-32 + SHT31 + NEO-6M (simulado)"
+     },
+     "status": {
+      "S": "ACTIVO"
+     },
+     "token_sha256": {
+      "S": "0507ddd9be188fd6b1b04dadff5f8db7d711c64a623531790035ae82ba2eb79a"
+     },
+     "created_at": {
+      "S": "2026-11-30T20:00:00Z"
+     }
+    }
+   }
+  },
+  {
+   "PutRequest": {
+    "Item": {
+     "device_id": {
+      "S": "AGT-ESP32-002"
+     },
+     "shipment_id": {
+      "S": "ENV-2026-002"
+     },
+     "owner": {
+      "S": "Jacob Reynoso"
+     },
+     "model": {
+      "S": "ESP32-WROOM-32 + SHT31 + NEO-6M (simulado)"
+     },
+     "status": {
+      "S": "ACTIVO"
+     },
+     "token_sha256": {
+      "S": "c589908bc4e5379449cf97b3eb8b85f1b82f86215acc40e955d43266aa5dc597"
+     },
+     "created_at": {
+      "S": "2026-11-30T20:00:00Z"
+     }
+    }
+   }
+  }
+ ]
+}
