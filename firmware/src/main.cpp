@@ -1,10 +1,7 @@
 /*
  * AgroTrack - Nodo IoT ESP32 (SHT31 + GPS NEO-6M + Wi-Fi + HTTPS)
- * Nodo:        AGT-ESP32-001
- * Envío:       ENV-2026-001
- * Responsable: Victor Daniel Sainz Preciado
  *
- * Placa: ESP32 Dev Module (ESP32-WROOM-32). Arduino IDE 2.x + paquete "esp32" de Espressif.
+ * Placa: ESP32 Dev Module (ESP32-WROOM-32). Proyecto PlatformIO (ver platformio.ini).
  * Librerías: Adafruit SHT31 Library, TinyGPSPlus (Mikal Hart), ArduinoJson 7.x
  * Monitor serial: 115200 baudios.
  *
@@ -12,13 +9,17 @@
  *   SHT31  SDA -> GPIO 21 | SCL -> GPIO 22 | VCC -> 3V3 | GND -> GND
  *   NEO-6M TX  -> GPIO 16 (RX2) | RX -> GPIO 17 (TX2) | VCC según placa | GND -> GND
  *
+ * La configuración del nodo (Wi-Fi, URL de la API, token, identificadores y ruta simulada)
+ * está en include/config.h, que NO se sube al repositorio. Copia include/config.h.example
+ * a include/config.h y completa los valores.
+ *
  * MODO_SIMULADO = 1 genera lecturas y recorrido de prueba sin sensores (por indicación del
- * docente la demostración se hace simulada desde el frontend; este firmware queda listo para
- * el hardware real con MODO_SIMULADO = 0).
+ * docente la demostración se hace simulada); con MODO_SIMULADO = 0 usa el hardware real.
  *
  * Seguridad: el token del dispositivo va en el encabezado X-Device-Token, nunca en el JSON.
  * No se desactiva la validación TLS: se usa el certificado raíz Amazon Root CA 1.
  */
+#include <Arduino.h>
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
@@ -28,18 +29,9 @@
 #include <TinyGPSPlus.h>
 #include <ArduinoJson.h>
 
-// ------------------------------------------------------------------ CONFIGURACIÓN DEL NODO
-#define MODO_SIMULADO 1
+#include "config.h"   // credenciales y datos del nodo (no versionado)
 
-const char* WIFI_SSID     = "TU_RED_WIFI";
-const char* WIFI_PASSWORD = "TU_CONTRASENA_WIFI";
-
-const char* API_URL       = "https://API_ID.execute-api.us-east-1.amazonaws.com/prod/telemetry";
-const char* DEVICE_TOKEN  = "TOKEN_DEL_DISPOSITIVO";   // se entrega por separado, no se sube al repositorio
-const char* DEVICE_ID     = "AGT-ESP32-001";
-const char* SHIPMENT_ID   = "ENV-2026-001";
-
-const uint32_t INTERVALO_MS   = 60000;   // envío cada 60 s
+const uint32_t INTERVALO_MS   = INTERVALO_ENVIO_MS;  // 60 s según la guía
 const uint8_t  COLA_MAX       = 20;      // mediciones pendientes si no hay red
 const uint8_t  SHT31_ADDR     = 0x44;    // 0x44 o 0x45 según el módulo
 
@@ -89,11 +81,20 @@ bool shtListo = false;
 
 // ------------------------------------------------------------------ RECORRIDO SIMULADO
 #if MODO_SIMULADO
-// Puntos de la ruta (Cihuatlán -> Casimiro Castillo -> Autlán -> El Grullo -> Acatlán de Juárez -> Guadalajara)
-const double RUTA[][2] = { {19.2365,-104.5660},{19.6067,-104.4379},{19.7700,-104.3650},{19.8050,-104.2150},{20.4230,-103.5930},{20.6597,-103.3496} };
+const double RUTA[][2] = RUTA_PUNTOS;
 const uint8_t RUTA_N = sizeof(RUTA) / sizeof(RUTA[0]);
-float tempSim = 24.0, humSim = 68.0;
+float tempSim = TEMP_BASE, humSim = HUM_BASE;
 #endif
+
+// ------------------------------------------------------------------ PROTOTIPOS
+void conectarWiFi();
+bool sincronizarHora();
+bool horaUTC(char* out, size_t len);
+void leerGPS();
+bool tomarMedicion(Medicion& m);
+void encolar(const Medicion& m);
+bool enviar(const Medicion& m);
+void vaciarCola();
 
 // ------------------------------------------------------------------ UTILIDADES
 void conectarWiFi() {

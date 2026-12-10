@@ -1,0 +1,28 @@
+// AgroTrack - configuración del nodo AGT-ESP32-001 (Victor Daniel Sainz Preciado)
+// 1. Copia este archivo como include/config.h   (cp include/config.h.example include/config.h)
+// 2. Completa los valores. config.h está en .gitignore: NUNCA lo subas al repositorio.
+#pragma once
+
+// ---- Modo de operación: 1 = lecturas y recorrido simulados, 0 = SHT31 + GPS NEO-6M reales
+#define MODO_SIMULADO 1
+
+// ---- Red Wi-Fi
+#define WIFI_SSID      "TU_RED_WIFI"
+#define WIFI_PASSWORD  "TU_CONTRASENA_WIFI"
+
+// ---- API Gateway (endpoint de ingesta) y credencial del dispositivo
+#define API_URL        "https://<api-id>.execute-api.us-east-1.amazonaws.com/prod/telemetry"
+#define DEVICE_TOKEN   "TOKEN_DEL_DISPOSITIVO"   // se entrega por separado; en DynamoDB solo se guarda su hash
+
+// ---- Identificación del nodo y del envío asignado
+#define DEVICE_ID      "AGT-ESP32-001"
+#define SHIPMENT_ID    "ENV-2026-001"
+
+// ---- Transmisión: JSON por HTTPS POST cada 60 segundos
+#define INTERVALO_ENVIO_MS 60000UL
+
+// ---- Solo modo simulado: ruta (latitud, longitud) y valores base de los sensores
+// Cihuatlán -> Casimiro Castillo -> Autlán -> El Grullo -> Acatlán de Juárez -> Guadalajara
+#define RUTA_PUNTOS { {19.2365,-104.5660},{19.6067,-104.4379},{19.7700,-104.3650},{19.8050,-104.2150},{20.4230,-103.5930},{20.6597,-103.3496} }
+#define TEMP_BASE 24.0
+#define HUM_BASE  68.0
