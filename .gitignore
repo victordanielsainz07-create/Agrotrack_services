@@ -1,7 +1,32 @@
+# ---- Dependencias y compilados
 node_modules/
 dist/
+.venv/
 __pycache__/
 *.pyc
+
+# ---- Variables de entorno y secretos (nunca se suben)
 .env
+.env.*
+!.env.example
 .tok_*
+*.pem
+*.key
+
+# ---- Firmware (PlatformIO)
+.pio/
+*.bin
+*.hex
+firmware/include/config.h
+config.h
+
+# ---- Editores y sistema
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# ---- Otros
 *.zip
+*.log
+.github/modernize/
