@@ -1,9 +1,9 @@
 // Capa de servicios: configuración de Axios y llamadas a los endpoints de AWS API Gateway.
-// La URL base viene de la variable de entorno VITE_API_URL (archivo .env).
+// La URL base viene de la variable de entorno VITE_API_GATEWAY_URL (archivo .env).
 // No se incluyen credenciales de AWS en el front-end.
 import axios from 'axios';
 
-export const API_URL = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
+export const API_URL = (import.meta.env.VITE_API_GATEWAY_URL || '').replace(/\/$/, '');
 
 const http = axios.create({
   baseURL: API_URL,
@@ -13,7 +13,7 @@ const http = axios.create({
 
 // Convierte cualquier error de red o HTTP 4xx/5xx en un mensaje claro para el usuario
 export function describeError(error) {
-  if (!API_URL) return 'La aplicación no tiene configurada la URL de la API (VITE_API_URL).';
+  if (!API_URL) return 'La aplicación no tiene configurada la URL de la API (VITE_API_GATEWAY_URL).';
   if (error?.code === 'ECONNABORTED') return 'La API tardó demasiado en responder. Intenta de nuevo.';
   if (!error?.response) return 'No hay conexión con la API. Revisa tu conexión a internet.';
   const { status, data } = error.response;

@@ -61,7 +61,7 @@ export default function Layout() {
 
       {!API_URL && (
         <div className="bg-red-600 px-4 py-2 text-center text-sm text-white">
-          Falta configurar VITE_API_URL en el archivo .env: la aplicación no puede consultar la API.
+          Falta configurar VITE_API_GATEWAY_URL en el archivo .env: la aplicación no puede consultar la API.
         </div>
       )}
 
