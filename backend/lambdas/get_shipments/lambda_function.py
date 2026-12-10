@@ -1,18 +1,16 @@
 """
-AgroTrack - Lambda de consulta y gestión de envíos (API para el frontend)
-Basada en la Lambda de envíos del equipo (POST/GET/PUT /shipments) y ampliada con
-las rutas de consulta de la guía. Solo lee telemetría; nunca la escribe.
+AgroTrack - Lambda get_shipments (gestión y consulta de envíos, dispositivos e incidencias)
+Basada en la Lambda de envíos del equipo y ampliada con las rutas de la guía del frontend.
 
 Rutas (API Gateway HTTP API, payload 2.0, se enrutan por routeKey):
-  POST  /shipments                       Registrar envío
-  GET   /shipments                       Listar envíos
-  GET   /shipments/{id}                  Detalle del envío
-  PUT   /shipments/{id}                  Actualizar envío
-  PATCH /shipments/{id}/status           Actualizar estado
-  GET   /shipments/{id}/telemetry        Historial (?from=ISO&to=ISO&limit=N)
-  GET   /shipments/{id}/latest           Última medición
-  GET   /devices                         Dispositivos (sin token)
-  GET   /alerts                          Incidencias (?status=ABIERTA)
+  POST  /shipments                       Registrar envío                         201 / 400 / 409
+  GET   /shipments                       Listar envíos                           200
+  GET   /shipments/{id}                  Detalle del envío                       200 / 404
+  PUT   /shipments/{id}                  Actualizar datos del envío              200 / 400 / 404
+  PATCH /shipments/{id}/status           Estado, límites y observaciones         200 / 400 / 404
+  GET   /devices                         Dispositivos (sin el hash del token)    200
+  GET   /alerts                          Incidencias (?status=ABIERTA)           200
+Variables de entorno: SHIPMENTS_TABLE, DEVICES_TABLE, ALERTS_TABLE, ALLOWED_ORIGIN (opcional).
 """
 import json
 import os
@@ -21,13 +19,22 @@ from datetime import datetime, timezone
 from decimal import Decimal
 
 import boto3
-from boto3.dynamodb.conditions import Key, Attr
+from boto3.dynamodb.conditions import Attr
+
+
+def env(name):
+    """Lee un parámetro de las variables de entorno de la Lambda (sin valores fijos en el código)."""
+    value = os.environ.get(name)
+    if not value:
+        raise RuntimeError(f"Falta la variable de entorno {name}")
+    return value
+
 
 dynamodb = boto3.resource("dynamodb")
-SHIPMENTS = dynamodb.Table(os.environ["SHIPMENTS_TABLE"])
-TELEMETRY = dynamodb.Table(os.environ["TELEMETRY_TABLE"])
-DEVICES = dynamodb.Table(os.environ["DEVICES_TABLE"])
-ALERTS = dynamodb.Table(os.environ["ALERTS_TABLE"])
+SHIPMENTS = dynamodb.Table(env("SHIPMENTS_TABLE"))
+DEVICES = dynamodb.Table(env("DEVICES_TABLE"))
+ALERTS = dynamodb.Table(env("ALERTS_TABLE"))
+ALLOWED_ORIGIN = os.environ.get("ALLOWED_ORIGIN", "*")
 
 STATUSES = ["PENDIENTE", "EN_TRANSITO", "EN_REVISION", "ENTREGADO", "CANCELADO"]
 NOTES_MAX = 500
@@ -37,11 +44,20 @@ LIMIT_FIELDS = {"temp_min_c": (-40, 125), "temp_max_c": (-40, 125),
 
 # ----------------------------------------- RESPUESTA HTTP
 def response(status_code, body):
-    # CORS lo resuelve API Gateway (solo el dominio de CloudFront)
     return {
         "statusCode": status_code,
-        "headers": {"Content-Type": "application/json"},
+        "headers": cors_headers(),
         "body": json.dumps(body, default=json_serializer),
+    }
+
+
+def cors_headers():
+    # API Gateway también aplica CORS; la Lambda devuelve el encabezado para cumplir la guía.
+    return {
+        "Content-Type": "application/json",
+        "Access-Control-Allow-Origin": ALLOWED_ORIGIN,
+        "Access-Control-Allow-Headers": "Content-Type, X-Device-Token",
+        "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, OPTIONS",
     }
 
 
@@ -208,46 +224,6 @@ def update_shipment(event, only_status=False):
     return response(200, {"message": "Envío actualizado correctamente", "shipment": result["Attributes"]})
 
 
-# ----------------------------------------- GET /shipments/{id}/telemetry
-def get_telemetry(event):
-    shipment_id = path_id(event)
-    if not shipment_id:
-        return response(400, {"message": "Debe proporcionar un shipment_id válido"})
-    qs = event.get("queryStringParameters") or {}
-    date_from, date_to = qs.get("from"), qs.get("to")
-    try:
-        limit = min(max(int(qs.get("limit", 500)), 1), 1000)
-    except ValueError:
-        return response(400, {"message": "limit debe ser entero"})
-    for value in (date_from, date_to):
-        if value and not valid_timestamp(value):
-            return response(400, {"message": "from/to deben ser ISO 8601"})
-
-    cond = Key("shipment_id").eq(shipment_id)
-    if date_from and date_to:
-        cond = cond & Key("timestamp").between(date_from, date_to)
-    elif date_from:
-        cond = cond & Key("timestamp").gte(date_from)
-    elif date_to:
-        cond = cond & Key("timestamp").lte(date_to)
-    # Se piden las más recientes y se devuelven en orden cronológico
-    items = TELEMETRY.query(KeyConditionExpression=cond, ScanIndexForward=False, Limit=limit)["Items"]
-    items.reverse()
-    return response(200, {"shipment_id": shipment_id, "count": len(items), "telemetry": items})
-
-
-# ----------------------------------------- GET /shipments/{id}/latest
-def get_latest(event):
-    shipment_id = path_id(event)
-    if not shipment_id:
-        return response(400, {"message": "Debe proporcionar un shipment_id válido"})
-    items = TELEMETRY.query(KeyConditionExpression=Key("shipment_id").eq(shipment_id),
-                            ScanIndexForward=False, Limit=1)["Items"]
-    if not items:
-        return response(404, {"message": "Sin mediciones para este envío"})
-    return response(200, {"shipment_id": shipment_id, "latest": items[0]})
-
-
 # ----------------------------------------- GET /devices
 def list_devices(event):
     items = DEVICES.scan(ProjectionExpression="device_id, #o, shipment_id, #s, last_seen, last_timestamp, model",
@@ -271,8 +247,6 @@ ROUTES = {
     "GET /shipments/{id}": get_shipment,
     "PUT /shipments/{id}": update_shipment,
     "PATCH /shipments/{id}/status": lambda e: update_shipment(e, only_status=True),
-    "GET /shipments/{id}/telemetry": get_telemetry,
-    "GET /shipments/{id}/latest": get_latest,
     "GET /devices": list_devices,
     "GET /alerts": list_alerts,
 }

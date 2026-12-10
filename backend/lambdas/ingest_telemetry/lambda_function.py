@@ -1,6 +1,10 @@
 """
-AgroTrack - Lambda de ingesta de telemetría
+AgroTrack - Lambda ingest_telemetry (ingesta de telemetría de los nodos ESP32)
 Ruta: POST /telemetry  (API Gateway HTTP API, payload 2.0)
+Variables de entorno: DEVICES_TABLE, SHIPMENTS_TABLE, TELEMETRY_TABLE, ALERTS_TABLE,
+ALERT_PERSISTENCE (opcional, 3), ALLOWED_ORIGIN (opcional).
+Respuestas: 201 guardada, 200 duplicada, 400 datos inválidos, 401 sin token,
+403 token inválido, 404/409 envío no válido, 413 mensaje grande, 500 error interno.
 
 Flujo: validar método -> validar token del dispositivo -> parsear JSON ->
 validar campos/rangos -> comprobar dispositivo y envío -> guardar en DynamoDB ->
@@ -18,11 +22,20 @@ from decimal import Decimal
 import boto3
 from boto3.dynamodb.conditions import Key, Attr
 
+def env(name):
+    """Lee un parámetro de las variables de entorno de la Lambda (sin valores fijos en el código)."""
+    value = os.environ.get(name)
+    if not value:
+        raise RuntimeError(f"Falta la variable de entorno {name}")
+    return value
+
+
 dynamodb = boto3.resource("dynamodb")
-DEVICES = dynamodb.Table(os.environ["DEVICES_TABLE"])
-SHIPMENTS = dynamodb.Table(os.environ["SHIPMENTS_TABLE"])
-TELEMETRY = dynamodb.Table(os.environ["TELEMETRY_TABLE"])
-ALERTS = dynamodb.Table(os.environ["ALERTS_TABLE"])
+DEVICES = dynamodb.Table(env("DEVICES_TABLE"))
+SHIPMENTS = dynamodb.Table(env("SHIPMENTS_TABLE"))
+TELEMETRY = dynamodb.Table(env("TELEMETRY_TABLE"))
+ALERTS = dynamodb.Table(env("ALERTS_TABLE"))
+ALLOWED_ORIGIN = os.environ.get("ALLOWED_ORIGIN", "*")
 
 MAX_BODY_BYTES = 2048
 PERSISTENCE = int(os.environ.get("ALERT_PERSISTENCE", "3"))  # lecturas consecutivas
@@ -32,8 +45,18 @@ ACTIVE_STATUSES = {"PENDIENTE", "EN_TRANSITO", "EN_REVISION"}
 def response(status, body):
     return {
         "statusCode": status,
-        "headers": {"Content-Type": "application/json"},
+        "headers": cors_headers(),
         "body": json.dumps(body, default=_json_default),
+    }
+
+
+def cors_headers():
+    # API Gateway también aplica CORS; la Lambda devuelve el encabezado para cumplir la guía.
+    return {
+        "Content-Type": "application/json",
+        "Access-Control-Allow-Origin": ALLOWED_ORIGIN,
+        "Access-Control-Allow-Headers": "Content-Type, X-Device-Token",
+        "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, OPTIONS",
     }
 
 
@@ -170,6 +193,14 @@ def evaluate_alerts(item, shipment):
 
 
 def lambda_handler(event, context):
+    try:
+        return handle(event)
+    except Exception as e:  # error interno controlado, sin datos sensibles
+        print(json.dumps({"event": "error", "type": type(e).__name__}))
+        return response(500, {"message": "Error interno"})
+
+
+def handle(event):
     method = event.get("requestContext", {}).get("http", {}).get("method")
     if method != "POST":
         return response(405, {"message": "Método no permitido"})

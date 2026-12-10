@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Simulación por consola de los dos nodos ESP32 (misma carga JSON y encabezado
 X-Device-Token que el firmware y que la página Simulador del frontend).
-Uso:  python3 infra/simular_nodos.py "$API_URL" [lecturas_por_nodo]
+Uso:  python3 backend/infra/simular_nodos.py "$API_URL" [lecturas_por_nodo]
 Lee los tokens de ~/.agrotrack_tok_001 y ~/.agrotrack_tok_002 (nunca los imprime)."""
 import json, os, random, sys, time, urllib.request, urllib.error
 from datetime import datetime, timedelta, timezone

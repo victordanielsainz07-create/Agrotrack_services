@@ -1,0 +1,4 @@
+# Dependencias de la Lambda.
+# boto3 ya viene incluido en el runtime de AWS Lambda Python 3.12,
+# por lo que no se empaquetan librerías externas. Se fija aquí para desarrollo local y pruebas.
+boto3>=1.34

@@ -1,14 +1,17 @@
 #!/bin/bash
 # AgroTrack - despliegue en AWS con AWS CLI (ejecutar en AWS CloudShell, us-east-1)
-#   source infra/deploy.sh
+#   source backend/infra/deploy.sh
 #   export AWS_PAGER=""
 #   tokens && tablas && roles && lambdas && api && web && semilla && pruebas && info
 #   (no usar "| tail" tras una función: correría en subshell y perdería las variables)
 #   limpiar      <- elimina TODO (usar después de la revisión del docente)
-# Requiere en infra/: devices.json (dispositivos con token_sha256; el token en claro NO se guarda aquí)
+# Requiere en backend/infra/: devices.json (dispositivos con token_sha256; el token en claro NO se guarda aquí)
 export AWS_DEFAULT_REGION=us-east-1 AWS_PAGER=""
 P=agrotrack
-D=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+D=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)   # raíz del repositorio
+# Lambda -> carpeta del código: ingest=ingest_telemetry, api=get_shipments, telemetry=get_telemetry
+declare -A SRC=([ingest]=ingest_telemetry [api]=get_shipments [telemetry]=get_telemetry)
+FUNCS="ingest api telemetry"
 ST=~/.agrotrack.env; touch $ST; source $ST
 ACC=$(aws sts get-caller-identity --query Account --output text)
 T_DEV=AgroTrack-Devices; T_SHP=AgroTrack-Shipments; T_TEL=AgroTrack-Telemetry; T_ALR=AgroTrack-Alerts
@@ -22,7 +25,7 @@ tokens(){
     f=~/.agrotrack_tok_$n
     [ -s $f ] || { python3 -c "import secrets,sys;print('agt'+sys.argv[1]+'_'+secrets.token_hex(16))" $n > $f; chmod 600 $f; echo "Token nuevo para AGT-ESP32-$n en $f"; }
   done
-  python3 - "$D/infra/devices.json" <<'PY'
+  python3 - "$D/backend/infra/devices.json" <<'PY'
 import hashlib, json, os, sys
 p = sys.argv[1]; d = json.load(open(p))
 for req in d["AgroTrack-Devices"]:
@@ -72,11 +75,14 @@ EOF
   cat > /tmp/api.json <<EOF
 {"Version":"2012-10-17","Statement":[
  {"Sid":"GestionEnvios","Effect":"Allow","Action":["dynamodb:PutItem","dynamodb:GetItem","dynamodb:UpdateItem","dynamodb:Scan"],"Resource":"$(arn $T_SHP)"},
- {"Sid":"LeerTelemetria","Effect":"Allow","Action":["dynamodb:Query"],"Resource":"$(arn $T_TEL)"},
  {"Sid":"LeerDispositivos","Effect":"Allow","Action":["dynamodb:Scan"],"Resource":"$(arn $T_DEV)"},
  {"Sid":"LeerAlertas","Effect":"Allow","Action":["dynamodb:Scan","dynamodb:Query"],"Resource":"$(arn $T_ALR)"}]}
 EOF
-  for r in ingest api; do
+  cat > /tmp/telemetry.json <<EOF
+{"Version":"2012-10-17","Statement":[
+ {"Sid":"LeerTelemetria","Effect":"Allow","Action":["dynamodb:Query"],"Resource":"$(arn $T_TEL)"}]}
+EOF
+  for r in $FUNCS; do
     aws iam create-role --role-name $P-$r-role --assume-role-policy-document file:///tmp/trust.json \
       --tags Key=Proyecto,Value=AgroTrack --query Role.Arn --output text
     aws iam attach-role-policy --role-name $P-$r-role --policy-arn arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
@@ -88,22 +94,26 @@ EOF
 
 lambdas(){
   t "3) Funciones Lambda (Python 3.12)"
-  ENV="Variables={DEVICES_TABLE=$T_DEV,SHIPMENTS_TABLE=$T_SHP,TELEMETRY_TABLE=$T_TEL,ALERTS_TABLE=$T_ALR,ALERT_PERSISTENCE=3}"
-  for f in ingest api; do
-    (cd $D/backend/lambda_$f && rm -f /tmp/$f.zip && zip -q /tmp/$f.zip lambda_function.py)
+  # Cada Lambda recibe solo las tablas que usa (variables de entorno, sin nombres fijos en el código)
+  declare -A ENVS=(
+    [ingest]="Variables={DEVICES_TABLE=$T_DEV,SHIPMENTS_TABLE=$T_SHP,TELEMETRY_TABLE=$T_TEL,ALERTS_TABLE=$T_ALR,ALERT_PERSISTENCE=3}"
+    [api]="Variables={SHIPMENTS_TABLE=$T_SHP,DEVICES_TABLE=$T_DEV,ALERTS_TABLE=$T_ALR}"
+    [telemetry]="Variables={TELEMETRY_TABLE=$T_TEL}")
+  for f in $FUNCS; do
+    ENV="${ENVS[$f]}"
+    (cd $D/backend/lambdas/${SRC[$f]} && rm -f /tmp/$f.zip && zip -q /tmp/$f.zip lambda_function.py)
     aws lambda create-function --function-name $P-$f --runtime python3.12 --handler lambda_function.lambda_handler \
       --role arn:aws:iam::$ACC:role/$P-$f-role --zip-file fileb:///tmp/$f.zip --timeout 10 --memory-size 128 \
       --environment "$ENV" --tags Proyecto=AgroTrack \
       --query '{Funcion:FunctionName,Runtime:Runtime,Memoria:MemorySize,Rol:Role}' --output table
   done
-  aws lambda wait function-active-v2 --function-name $P-ingest
-  aws lambda wait function-active-v2 --function-name $P-api
+  for f in $FUNCS; do aws lambda wait function-active-v2 --function-name $P-$f; done
 }
 
 api(){
   t "4) API Gateway HTTP API + rutas + stage prod"
   s API_ID $(aws apigatewayv2 create-api --name $P-http-api --protocol-type HTTP --tags Proyecto=AgroTrack --query ApiId --output text)
-  for f in ingest api; do
+  for f in $FUNCS; do
     s INT_$f $(aws apigatewayv2 create-integration --api-id $API_ID --integration-type AWS_PROXY \
       --integration-uri arn:aws:lambda:$AWS_DEFAULT_REGION:$ACC:function:$P-$f --payload-format-version 2.0 \
       --query IntegrationId --output text)
@@ -112,8 +122,11 @@ api(){
   done
   aws apigatewayv2 create-route --api-id $API_ID --route-key "POST /telemetry" --target integrations/$INT_ingest --query RouteKey --output text
   for r in "POST /shipments" "GET /shipments" "GET /shipments/{id}" "PUT /shipments/{id}" "PATCH /shipments/{id}/status" \
-           "GET /shipments/{id}/telemetry" "GET /shipments/{id}/latest" "GET /devices" "GET /alerts"; do
+           "GET /devices" "GET /alerts"; do
     aws apigatewayv2 create-route --api-id $API_ID --route-key "$r" --target integrations/$INT_api --query RouteKey --output text
+  done
+  for r in "GET /shipments/{id}/telemetry" "GET /shipments/{id}/latest"; do
+    aws apigatewayv2 create-route --api-id $API_ID --route-key "$r" --target integrations/$INT_telemetry --query RouteKey --output text
   done
   aws apigatewayv2 create-stage --api-id $API_ID --stage-name prod --auto-deploy \
     --default-route-settings ThrottlingBurstLimit=20,ThrottlingRateLimit=10 --query '{Stage:StageName,AutoDeploy:AutoDeploy}' --output table
@@ -147,8 +160,8 @@ EOF
 EOF
   aws s3api put-bucket-policy --bucket $BUCKET --policy file:///tmp/bp.json
   [ -z "$API_ID" ] && { echo "Falta API_ID: ejecuta api primero (sin tuberías)"; return 1; }
-  # La URL de la API se inyecta en tiempo de compilación con VITE_API_URL (archivo .env.production)
-  echo "VITE_API_URL=$API_URL" > $D/frontend/.env.production
+  # La URL de la API se inyecta en tiempo de compilación con VITE_API_GATEWAY_URL (archivo .env.production)
+  echo "VITE_API_GATEWAY_URL=$API_URL" > $D/frontend/.env.production
   (cd $D/frontend && npm install --no-audit --no-fund --loglevel=error && npm run build) || return 1
   aws s3 sync $D/frontend/dist s3://$BUCKET --delete --exclude index.html --cache-control "public,max-age=31536000,immutable" --only-show-errors
   aws s3 cp $D/frontend/dist/index.html s3://$BUCKET/index.html --cache-control "no-cache" --only-show-errors
@@ -162,7 +175,7 @@ EOF
 
 publicar(){
   t "Recompilar y publicar solo el frontend"
-  echo "VITE_API_URL=$API_URL" > $D/frontend/.env.production
+  echo "VITE_API_GATEWAY_URL=$API_URL" > $D/frontend/.env.production
   (cd $D/frontend && npm run build) || return 1
   aws s3 sync $D/frontend/dist s3://$BUCKET --delete --exclude index.html --cache-control "public,max-age=31536000,immutable" --only-show-errors
   aws s3 cp $D/frontend/dist/index.html s3://$BUCKET/index.html --cache-control "no-cache" --only-show-errors
@@ -171,8 +184,8 @@ publicar(){
 
 semilla(){
   t "7) Registrar dispositivos (hash del token) y envíos"
-  aws dynamodb batch-write-item --request-items file://$D/infra/devices.json --query 'length(UnprocessedItems)' --output text
-  for f in $D/infra/shipment_*.json; do
+  aws dynamodb batch-write-item --request-items file://$D/backend/infra/devices.json --query 'length(UnprocessedItems)' --output text
+  for f in $D/backend/infra/shipment_*.json; do
     curl -s -X POST "$API_URL/shipments" -H "Content-Type: application/json" -d @$f -w "  -> HTTP %{http_code}\n" | cut -c1-150
   done
 }
@@ -221,7 +234,7 @@ limpiar(){
   aws cloudfront delete-origin-access-control --id $OAC --if-match $(aws cloudfront get-origin-access-control --id $OAC --query ETag --output text) && echo "OAC eliminado"
   aws s3 rb s3://$BUCKET --force
   aws apigatewayv2 delete-api --api-id $API_ID && echo "API eliminada"
-  for f in ingest api; do
+  for f in $FUNCS; do
     aws lambda delete-function --function-name $P-$f && echo "Lambda $P-$f eliminada"
     aws logs delete-log-group --log-group-name /aws/lambda/$P-$f 2>/dev/null
     aws iam delete-role-policy --role-name $P-$f-role --policy-name $P-$f-dynamodb
